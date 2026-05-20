@@ -1,0 +1,45 @@
+package worktree
+
+import "testing"
+
+func TestParsePorcelainParsesAttachedWorktrees(t *testing.T) {
+	input := []byte("worktree /Users/me/repo\nHEAD 1111111111111111111111111111111111111111\nbranch refs/heads/master\n\nworktree /Users/me/repo/.worktrees/feature\nHEAD 2222222222222222222222222222222222222222\nbranch refs/heads/sam-evani/feature\n\n")
+
+	got, err := ParsePorcelain(input)
+	if err != nil {
+		t.Fatalf("ParsePorcelain returned error: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("len(ParsePorcelain) = %d, want 2", len(got))
+	}
+	if got[0].Path != "/Users/me/repo" {
+		t.Fatalf("first path = %q", got[0].Path)
+	}
+	if got[0].Branch != "master" {
+		t.Fatalf("first branch = %q", got[0].Branch)
+	}
+	if got[1].Branch != "sam-evani/feature" {
+		t.Fatalf("second branch = %q", got[1].Branch)
+	}
+}
+
+func TestParsePorcelainParsesDetachedAndPrunable(t *testing.T) {
+	input := []byte("worktree /tmp/repo-detached\nHEAD abc123\n\nworktree /tmp/missing\nHEAD def456\nbranch refs/heads/missing-branch\nprunable gitdir file points to non-existent location\n\n")
+
+	got, err := ParsePorcelain(input)
+	if err != nil {
+		t.Fatalf("ParsePorcelain returned error: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("len(ParsePorcelain) = %d, want 2", len(got))
+	}
+	if !got[0].Detached {
+		t.Fatalf("first worktree Detached = false, want true")
+	}
+	if !got[1].Prunable {
+		t.Fatalf("second worktree Prunable = false, want true")
+	}
+	if got[1].PrunableReason != "gitdir file points to non-existent location" {
+		t.Fatalf("PrunableReason = %q", got[1].PrunableReason)
+	}
+}
