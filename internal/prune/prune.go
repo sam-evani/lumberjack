@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/sam-evani/lumberjack/internal/git"
 	"github.com/sam-evani/lumberjack/internal/worktree"
@@ -70,8 +69,8 @@ type Result struct {
 
 // Execute removes the selected worktrees. Dirty worktrees are salvaged to
 // salvageDir first and are never removed if salvage fails. Branches are deleted
-// only for merged rows and only after their worktree is gone. Repos run in
-// parallel; worktrees within a repo run sequentially.
+// only for merged rows and only after their worktree is gone. Worktrees are
+// removed one at a time so a large batch doesn't saturate disk and CPU.
 func Execute(entries []worktree.Entry, selected map[string]bool, runner Runner, salvageDir string, emit func(Event)) Result {
 	plan := worktree.PlanDeletion(entries, selected, worktree.DeleteForce)
 	byPath := make(map[string]worktree.Entry, len(entries))
@@ -79,11 +78,8 @@ func Execute(entries []worktree.Entry, selected map[string]bool, runner Runner, 
 		byPath[e.Path] = e
 	}
 
-	var mu sync.Mutex
 	var result Result
 	send := func(ev Event) {
-		mu.Lock()
-		defer mu.Unlock()
 		switch ev.Kind {
 		case KindRemoved:
 			result.Removed = append(result.Removed, ev.Path)
@@ -110,20 +106,14 @@ func Execute(entries []worktree.Entry, selected map[string]bool, runner Runner, 
 		byRepo[action.RepoPath] = append(byRepo[action.RepoPath], byPath[action.Path])
 	}
 
-	var wg sync.WaitGroup
 	for _, repoPath := range repoOrder {
-		wg.Add(1)
-		go func(repoPath string, rows []worktree.Entry) {
-			defer wg.Done()
-			for _, e := range rows {
-				removeOne(e, runner, salvageDir, send)
-			}
-			if err := runner.PruneWorktrees(repoPath); err != nil {
-				send(Event{Kind: KindFailed, Repo: filepath.Base(repoPath), Path: repoPath, Message: "git worktree prune: " + err.Error()})
-			}
-		}(repoPath, byRepo[repoPath])
+		for _, e := range byRepo[repoPath] {
+			removeOne(e, runner, salvageDir, send)
+		}
+		if err := runner.PruneWorktrees(repoPath); err != nil {
+			send(Event{Kind: KindFailed, Repo: filepath.Base(repoPath), Path: repoPath, Message: "git worktree prune: " + err.Error()})
+		}
 	}
-	wg.Wait()
 	return result
 }
 
