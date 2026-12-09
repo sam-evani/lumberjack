@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sam-evani/lumberjack/internal/worktree"
 )
@@ -172,5 +173,42 @@ func TestExecuteRemoveFailureKeepsBranch(t *testing.T) {
 		if strings.HasPrefix(c, "branch") {
 			t.Fatalf("branch deleted after failed removal: %v", runner.calls)
 		}
+	}
+}
+
+type overlapRunner struct {
+	fakeRunner
+	inFlight, maxInFlight int
+}
+
+func (o *overlapRunner) RemoveWorktree(repoPath, path string, force bool) error {
+	o.mu.Lock()
+	o.inFlight++
+	if o.inFlight > o.maxInFlight {
+		o.maxInFlight = o.inFlight
+	}
+	o.mu.Unlock()
+	time.Sleep(20 * time.Millisecond)
+	o.mu.Lock()
+	o.inFlight--
+	o.mu.Unlock()
+	return o.fakeRunner.RemoveWorktree(repoPath, path, force)
+}
+
+func TestExecuteRemovesOneWorktreeAtATimeAcrossRepos(t *testing.T) {
+	entries := []worktree.Entry{
+		{RepoName: "a", RepoPath: "/a", Path: "/a/wt/one", Status: worktree.StatusUnmerged},
+		{RepoName: "b", RepoPath: "/b", Path: "/b/wt/one", Status: worktree.StatusUnmerged},
+		{RepoName: "c", RepoPath: "/c", Path: "/c/wt/one", Status: worktree.StatusUnmerged},
+	}
+	runner := &overlapRunner{}
+
+	res := Execute(entries, all(entries), runner, t.TempDir(), nil)
+
+	if runner.maxInFlight != 1 {
+		t.Fatalf("max concurrent removals = %d, want 1", runner.maxInFlight)
+	}
+	if len(res.Removed) != 3 {
+		t.Fatalf("result = %#v", res)
 	}
 }
