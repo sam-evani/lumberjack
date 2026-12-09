@@ -19,6 +19,10 @@ type Exec struct {
 // Keep squash detection bounded; exact per-commit matches are handled by git cherry first.
 const squashPatchScanLimit = 100
 
+// Branches further ahead of the merge base than this are never treated as
+// squash-merged: their diffs can be gigabytes and take minutes to hash.
+var squashBranchCommitLimit = 500
+
 func NewExec(dir string) *Exec {
 	return &Exec{dir: dir}
 }
@@ -76,6 +80,18 @@ func (g *Exec) isAncestor(branch string, base string) (bool, error) {
 }
 
 func (g *Exec) hasEquivalentPatches(branch string, base string) (bool, error) {
+	out, err := g.run(g.dir, "rev-list", "--count", base+".."+branch)
+	if err != nil {
+		return false, err
+	}
+	ahead, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		return false, fmt.Errorf("parse rev-list count %q: %w", out, err)
+	}
+	if ahead > squashBranchCommitLimit {
+		return false, nil
+	}
+
 	merged, err := g.allBranchCommitsHaveEquivalentPatch(branch, base)
 	if err != nil || merged {
 		return merged, err
@@ -112,50 +128,62 @@ func (g *Exec) branchDiffMatchesBaseCommit(branch string, base string) (bool, er
 		return false, fmt.Errorf("merge-base %s %s returned empty output", branch, base)
 	}
 
-	diff, err := g.run(g.dir, "diff", mergeBase, branch)
-	if err != nil {
+	branchPatchIDs, err := g.streamPatchIDs("diff", mergeBase, branch)
+	if err != nil || len(branchPatchIDs) == 0 {
 		return false, err
 	}
-	branchPatchID, ok, err := g.patchID(diff)
-	if err != nil || !ok {
-		return ok, err
+	var branchPatchID string
+	for patchID := range branchPatchIDs {
+		branchPatchID = patchID
 	}
 
-	out, err = g.run(g.dir, "log", "--first-parent", "--max-count="+strconv.Itoa(squashPatchScanLimit), "--format=medium", "--patch", mergeBase+".."+base)
-	if err != nil {
-		return false, err
-	}
-	basePatchIDs, err := g.patchIDs(out)
+	basePatchIDs, err := g.streamPatchIDs("log", "--first-parent", "--max-count="+strconv.Itoa(squashPatchScanLimit), "--format=medium", "--patch", mergeBase+".."+base)
 	if err != nil {
 		return false, err
 	}
 	return basePatchIDs[branchPatchID], nil
 }
 
-func (g *Exec) patchID(patch []byte) (string, bool, error) {
-	patchIDs, err := g.patchIDs(patch)
-	if err != nil {
-		return "", false, err
-	}
-	for patchID := range patchIDs {
-		return patchID, true, nil
-	}
-	return "", false, nil
-}
+// streamPatchIDs pipes `git <args>` straight into `git patch-id --stable` so a
+// large diff is never held in memory.
+func (g *Exec) streamPatchIDs(args ...string) (map[string]bool, error) {
+	producer := exec.Command("git", args...)
+	producer.Dir = g.dir
+	var producerErr bytes.Buffer
+	producer.Stderr = &producerErr
 
-func (g *Exec) patchIDs(patch []byte) (map[string]bool, error) {
-	patchIDs := map[string]bool{}
-	if len(bytes.TrimSpace(patch)) == 0 {
-		return patchIDs, nil
-	}
-	cmd := exec.Command("git", "patch-id", "--stable")
-	cmd.Dir = g.dir
-	cmd.Stdin = bytes.NewReader(patch)
-	out, err := cmd.CombinedOutput()
+	hasher := exec.Command("git", "patch-id", "--stable")
+	hasher.Dir = g.dir
+	pipe, err := producer.StdoutPipe()
 	if err != nil {
-		return nil, commandError{args: []string{"patch-id", "--stable"}, output: out, err: err}
+		return nil, err
 	}
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	hasher.Stdin = pipe
+	var hasherOut, hasherErr bytes.Buffer
+	hasher.Stdout = &hasherOut
+	hasher.Stderr = &hasherErr
+
+	if err := producer.Start(); err != nil {
+		return nil, err
+	}
+	if err := hasher.Start(); err != nil {
+		_ = producer.Process.Kill()
+		_ = producer.Wait()
+		return nil, err
+	}
+	hashErr := hasher.Wait()
+	if hashErr != nil {
+		_ = producer.Process.Kill()
+	}
+	if err := producer.Wait(); err != nil && hashErr == nil {
+		return nil, commandError{args: args, output: producerErr.Bytes(), err: err}
+	}
+	if hashErr != nil {
+		return nil, commandError{args: []string{"patch-id", "--stable"}, output: hasherErr.Bytes(), err: hashErr}
+	}
+
+	patchIDs := map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(hasherOut.String()), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
 			continue
