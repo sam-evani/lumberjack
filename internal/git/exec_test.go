@@ -171,3 +171,33 @@ func TestExecDeleteBranchDeletesPatchEquivalentBranch(t *testing.T) {
 		t.Fatalf("branch feature still exists:\n%s", out)
 	}
 }
+
+func TestExecMergedIntoAnySkipsSquashCheckForBranchesFarAhead(t *testing.T) {
+	old := squashBranchCommitLimit
+	squashBranchCommitLimit = 2
+	t.Cleanup(func() { squashBranchCommitLimit = old })
+
+	repo := newTempRepo(t)
+	commitFile(t, repo, "README.md", "initial\n", "initial commit")
+
+	runGit(t, repo, "checkout", "-b", "feature")
+	commitFile(t, repo, "one.txt", "one\n", "first feature change")
+	commitFile(t, repo, "two.txt", "two\n", "second feature change")
+	commitFile(t, repo, "three.txt", "three\n", "third feature change")
+
+	runGit(t, repo, "checkout", "main")
+	writeFile(t, repo, "one.txt", "one\n")
+	writeFile(t, repo, "two.txt", "two\n")
+	writeFile(t, repo, "three.txt", "three\n")
+	runGit(t, repo, "add", "one.txt", "two.txt", "three.txt")
+	runGit(t, repo, "commit", "-m", "squash feature")
+
+	g := NewExec(repo)
+	merged, err := g.MergedIntoAny("feature", []string{"main"})
+	if err != nil {
+		t.Fatalf("MergedIntoAny returned error: %v", err)
+	}
+	if merged {
+		t.Fatalf("MergedIntoAny(feature, [main]) = true, want false for a branch past the squash commit limit")
+	}
+}
