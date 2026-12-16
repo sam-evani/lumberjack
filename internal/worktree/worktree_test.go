@@ -3,7 +3,7 @@ package worktree
 import "testing"
 
 func TestParsePorcelainParsesAttachedWorktrees(t *testing.T) {
-	input := []byte("worktree /Users/sam.evani/co/backend\nHEAD 7a22ee17c8d5c65be708c408a114772a87005a7f\nbranch refs/heads/master\n\nworktree /Users/sam.evani/co/backend/.worktrees/feature\nHEAD 1262bbf843c56f8964e722b84d5bcc6bc7216e01\nbranch refs/heads/sam-evani/feature\n\n")
+	input := []byte("worktree /Users/me/repo\nHEAD 1111111111111111111111111111111111111111\nbranch refs/heads/master\n\nworktree /Users/me/repo/.worktrees/feature\nHEAD 2222222222222222222222222222222222222222\nbranch refs/heads/sam-evani/feature\n\n")
 
 	got, err := ParsePorcelain(input)
 	if err != nil {
@@ -12,7 +12,7 @@ func TestParsePorcelainParsesAttachedWorktrees(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("len(ParsePorcelain) = %d, want 2", len(got))
 	}
-	if got[0].Path != "/Users/sam.evani/co/backend" {
+	if got[0].Path != "/Users/me/repo" {
 		t.Fatalf("first path = %q", got[0].Path)
 	}
 	if got[0].Branch != "master" {
